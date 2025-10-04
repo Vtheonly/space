@@ -1,0 +1,202 @@
+<!DOCTYPE html>
+<html>
+
+<head>
+    <title>Advanced Tiled Zoom Viewer</title>
+    <style>
+        body,
+        html {
+            margin: 0;
+            padding: 0;
+            overflow: hidden;
+            background-color: #111;
+            color: white;
+            font-family: sans-serif;
+        }
+
+        #viewer {
+            width: 100vw;
+            height: 100vh;
+            position: relative;
+            cursor: grab;
+        }
+
+        #viewer.dragging {
+            cursor: grabbing;
+        }
+
+        #tile-container {
+            position: absolute;
+            top: 0;
+            left: 0;
+            transform-origin: 0 0;
+        }
+
+        .tile {
+            position: absolute;
+        }
+
+        #info {
+            position: fixed;
+            bottom: 10px;
+            left: 10px;
+            background: rgba(0, 0, 0, 0.7);
+            padding: 8px;
+            border-radius: 5px;
+            pointer-events: none;
+        }
+    </style>
+</head>
+
+<body>
+
+    <div id="viewer">
+        <div id="tile-container"></div>
+    </div>
+
+    <div id="info">
+        Zoom Level: <span id="zoom-level">0</span><br />
+        Scale: <span id="scale-display">1.0</span>
+    </div>
+
+    <script>
+        const viewer = document.getElementById('viewer');
+        const tileContainer = document.getElementById('tile-container');
+        const zoomLevelDisplay = document.getElementById('zoom-level');
+        const scaleDisplay = document.getElementById('scale-display');
+
+        let TILE_SIZE = 256;
+        let IMAGE_WIDTH = 0;
+        let IMAGE_HEIGHT = 0;
+        let MAX_LEVEL = 0;
+        let currentZoomLevel = -1;
+
+        const view = {
+            x: 0,       // Translate X
+            y: 0,       // Translate Y
+            scale: 1    // Scale factor
+        };
+
+        let isDragging = false;
+        let dragStart = { x: 0, y: 0 };
+
+        fetch('image_tiles/my_large_image.dzi')
+            .then(response => response.text())
+            .then(str => new window.DOMParser().parseFromString(str, "text/xml"))
+            .then(data => {
+                const image = data.querySelector('Image');
+                const size = image.querySelector('Size');
+                TILE_SIZE = parseInt(image.getAttribute('TileSize'), 10);
+                IMAGE_WIDTH = parseInt(size.getAttribute('Width'), 10);
+                IMAGE_HEIGHT = parseInt(size.getAttribute('Height'), 10);
+
+                const maxDim = Math.max(IMAGE_WIDTH, IMAGE_HEIGHT);
+                MAX_LEVEL = Math.ceil(Math.log2(maxDim / TILE_SIZE)) + 1;
+
+                view.scale = viewer.clientWidth / IMAGE_WIDTH;
+                view.x = (viewer.clientWidth - IMAGE_WIDTH * view.scale) / 2;
+                view.y = (viewer.clientHeight - IMAGE_HEIGHT * view.scale) / 2;
+
+                addEventListeners();
+                update(true);
+            })
+            .catch(error => {
+                console.error("Error loading DZI file:", error);
+                viewer.innerHTML = `<p style="padding:20px;">Error: Could not load image data.</p>`;
+            });
+
+        function addEventListeners() {
+            viewer.addEventListener('wheel', handleWheel, { passive: false });
+            viewer.addEventListener('mousedown', handleMouseDown);
+            viewer.addEventListener('mouseup', handleMouseUp);
+            viewer.addEventListener('mouseleave', handleMouseUp);
+            viewer.addEventListener('mousemove', handleMouseMove);
+        }
+
+        function handleWheel(event) {
+            event.preventDefault();
+
+            const zoomFactor = 1.1;
+            const oldScale = view.scale;
+            let newScale;
+
+            if (event.deltaY < 0) {
+                newScale = oldScale * zoomFactor;
+            } else {
+                newScale = oldScale / zoomFactor;
+            }
+
+            const mouseX = event.clientX - viewer.offsetLeft;
+            const mouseY = event.clientY - viewer.offsetTop;
+            view.x = mouseX - (mouseX - view.x) * (newScale / oldScale);
+            view.y = mouseY - (mouseY - view.y) * (newScale / oldScale);
+            view.scale = newScale;
+
+            update();
+        }
+
+        function handleMouseDown(event) {
+            isDragging = true;
+            viewer.classList.add('dragging');
+            dragStart.x = event.clientX - view.x;
+            dragStart.y = event.clientY - view.y;
+        }
+
+        function handleMouseUp() {
+            isDragging = false;
+            viewer.classList.remove('dragging');
+        }
+
+        function handleMouseMove(event) {
+            if (!isDragging) return;
+            view.x = event.clientX - dragStart.x;
+            view.y = event.clientY - dragStart.y;
+            update();
+        }
+
+        function update(forceTileRender = false) {
+            // Apply the transform matrix
+            tileContainer.style.transform = `translate(${view.x}px, ${view.y}px) scale(${view.scale})`;
+
+            const newZoomLevel = Math.max(0, Math.ceil(Math.log2(view.scale * IMAGE_WIDTH / TILE_SIZE)) - 1);
+
+            if (newZoomLevel !== currentZoomLevel || forceTileRender) {
+                currentZoomLevel = newZoomLevel;
+                renderTiles();
+            }
+
+            // Update info display
+            zoomLevelDisplay.textContent = currentZoomLevel;
+            scaleDisplay.textContent = view.scale.toFixed(3);
+        }
+
+        function renderTiles() {
+            const levelForTiles = Math.min(currentZoomLevel, MAX_LEVEL - 1);
+            const scaleFactorForLevel = Math.pow(2, levelForTiles - (MAX_LEVEL - 1));
+            const levelWidth = Math.floor(IMAGE_WIDTH * scaleFactorForLevel);
+            const levelHeight = Math.floor(IMAGE_HEIGHT * scaleFactorForLevel);
+
+            const cols = Math.ceil(levelWidth / TILE_SIZE);
+            const rows = Math.ceil(levelHeight / TILE_SIZE);
+
+            tileContainer.innerHTML = '';
+            tileContainer.style.width = `${levelWidth}px`;
+            tileContainer.style.height = `${levelHeight}px`;
+
+            for (let row = 0; row < rows; row++) {
+                for (let col = 0; col < cols; col++) {
+                    const tile = document.createElement('img');
+                    tile.classList.add('tile');
+                    tile.src = `image_tiles/${levelForTiles}/${col}_${row}.jpeg`;
+                    tile.style.left = `${col * TILE_SIZE}px`;
+                    tile.style.top = `${row * TILE_SIZE}px`;
+                    tile.style.width = `${TILE_SIZE}px`;
+                    tile.style.height = `${TILE_SIZE}px`;
+                    tileContainer.appendChild(tile);
+                }
+            }
+        }
+    </script>
+</body>
+
+</html>
